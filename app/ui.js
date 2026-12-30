@@ -32,7 +32,7 @@ export async function Flash({ searchParams }) {
 export const Head = ({ title, sub }) => <div className="head"><h1>{title}</h1>{sub && <p className="muted">{sub}</p>}</div>;
 
 export const Status = ({ s }) => (
-  <span className={`pill ${["paid", "active", "attended"].includes(s) ? "ok" : ["overdue", "ended", "inactive", "teacher_absent"].includes(s) ? "bad" : ""}`}>{String(s).replace("_", " ")}</span>
+  <span className={`pill ${["paid", "active", "attended", "completed"].includes(s) ? "ok" : ["overdue", "late", "ended", "inactive", "teacher_absent", "cancelled"].includes(s) ? "bad" : ""}`}>{String(s).replace("_", " ")}</span>
 );
 
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireRole } from "@/lib/auth";
 import { cleanHtml, htmlToText } from "@/lib/html";
+import { syncKelviq, assignOrder, cancelSubscription } from "@/lib/kelviq";
 
 // ---------- input validation ----------
 class Invalid extends Error {}
@@ -44,8 +45,12 @@ async function run(path, fn, ok = "Saved") {
     else { console.error(`[action ${path}]`, e); err = "Something went wrong. Please try again."; }
   }
   if (typeof path === "function") path = path();
-  revalidatePath(path);
-  redirect(`${path}?${err ? "error" : "msg"}=${encodeURIComponent(err || ok)}`);
+  const [base, query = ""] = path.split("?");
+  revalidatePath(base);
+  const qs = new URLSearchParams(query);
+  qs.delete("msg"); qs.delete("error");
+  qs.set(err ? "error" : "msg", err || ok);
+  redirect(`${base}?${qs}`);
 }
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -116,6 +121,7 @@ export async function createStudent(form) {
       full_name: str(form, "full_name", { req: true, label: "Name" }), email: email(form, "email"),
       phone: str(form, "phone", { max: 30 }), guardian_name: str(form, "guardian_name"),
       country: str(form, "country", { max: 60 }), timezone: str(form, "timezone", { max: 60 }), notes: str(form, "notes", { max: 1000 }),
+      plan: oneOf(form, "plan", ["starter", "regular", "popular", "intensive"], null),
     }));
   }, "Student added");
 }
@@ -163,20 +169,35 @@ export async function deleteClass(form) {
 }
 
 // ---------- admin: fees ----------
+// Return to the same filtered Fees view after an action.
+const feesBack = (form) => {
+  const q = String(form.get("back") || "");
+  return /^\?[\w=&%.\-+]{0,400}$/.test(q) ? `/admin/fees${q}` : "/admin/fees";
+};
+const ORDER = /^[A-Za-z0-9_-]{1,64}$/;
+
 export async function createFee(form) {
-  await run("/admin/fees", async () => {
+  await run(() => feesBack(form), async () => {
     await requireRole("admin");
     const amount = Number(str(form, "amount", { max: 12, req: true, label: "Amount" }));
-    if (!Number.isFinite(amount) || amount < 0 || amount > 1e7) throw new Invalid("Invalid amount.");
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e7) throw new Invalid("Invalid amount.");
+    const month = `${date(form, "month", /^\d{4}-\d{2}$/)}-01`;
+    const status = oneOf(form, "status", FEE, "pending");
+    const due = str(form, "due_on", { max: 10 });
+    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new Invalid("Invalid due date.");
+    const paidOn = str(form, "paid_on", { max: 10 });
+    if (paidOn && !/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) throw new Invalid("Invalid paid date.");
     const sb = await createClient();
     must(await sb.from("fees").insert({
-      student_id: id(form, "student_id"), month: `${date(form, "month", /^\d{4}-\d{2}$/)}-01`, amount,
-      currency: oneOf(form, "currency", CUR, "USD"), status: oneOf(form, "status", FEE, "pending"), notes: str(form, "notes", { max: 500 }),
+      student_id: id(form, "student_id"), month, due_on: due || month, amount,
+      currency: oneOf(form, "currency", CUR, "USD"), status,
+      paid_on: status === "paid" ? paidOn || new Date().toISOString().slice(0, 10) : null,
+      method: status === "paid" ? str(form, "method", { max: 40 }) : null, notes: str(form, "notes", { max: 500 }),
     }));
   }, "Fee added");
 }
 export async function setFeeStatus(form) {
-  await run("/admin/fees", async () => {
+  await run(() => feesBack(form), async () => {
     await requireRole("admin");
     const status = oneOf(form, "status", FEE, "pending");
     const sb = await createClient();
@@ -184,6 +205,46 @@ export async function setFeeStatus(form) {
       status, paid_on: status === "paid" ? new Date().toISOString().slice(0, 10) : null, method: str(form, "method", { max: 40 }),
     }).eq("id", id(form, "id")));
   }, "Fee updated");
+}
+export async function deleteFee(form) {
+  await run(() => feesBack(form), async () => {
+    await requireRole("admin");
+    const sb = await createClient();
+    must(await sb.from("fees").delete().eq("id", id(form, "id")));
+  }, "Fee deleted");
+}
+// Link an online payment (made outside the enrollment form) to a student.
+export async function assignPayment(form) {
+  await run(() => feesBack(form), async () => {
+    await requireRole("admin");
+    const order = str(form, "order_id", { max: 64, req: true });
+    if (!ORDER.test(order)) throw new Invalid("Invalid payment.");
+    try { await assignOrder(createAdminClient(), order, id(form, "student_id", false)); }
+    catch (e) { if (/enrollment|not found/i.test(e?.message)) throw new Invalid(e.message); throw e; }
+  }, "Payment assigned");
+}
+// Stop an online monthly subscription now and waive its unpaid months.
+export async function cancelEnrollment(form) {
+  await run(() => feesBack(form), async () => {
+    await requireRole("admin");
+    const admin = createAdminClient();
+    const { data: e } = await admin.from("enrollments").select("id, status, payment_type, subscription_id").eq("id", id(form, "id")).maybeSingle();
+    if (!e) throw new Invalid("Enrollment not found.");
+    if (e.status === "cancelled") throw new Invalid("Already cancelled.");
+    if (e.payment_type === "monthly" && e.subscription_id && e.status === "active") {
+      const { error } = await cancelSubscription(e.subscription_id);
+      if (error) throw new Invalid(`Kelviq could not cancel it: ${error}`);
+    }
+    must(await admin.from("enrollments").update({ status: "cancelled" }).eq("id", e.id));
+    must(await admin.from("fees").update({ status: "waived", notes: "Subscription cancelled" }).eq("enrollment_id", e.id).in("status", ["pending", "overdue"]));
+  }, "Subscription cancelled");
+}
+export async function syncPayments(form) {
+  await run(() => feesBack(form), async () => {
+    await requireRole("admin");
+    const r = await syncKelviq({ force: true });
+    if (r.errors?.length) throw new Invalid(`Sync finished with problems: ${r.errors[0]}`.slice(0, 190));
+  }, "Payments are up to date");
 }
 
 // ---------- teacher (ownership enforced in the database) ----------

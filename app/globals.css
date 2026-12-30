@@ -184,3 +184,17 @@ details form{margin-top:12px}
 .cover-box{background:radial-gradient(circle at 30% 20%,var(--navy3),var(--navy))}
 .cover-box img{object-fit:contain}
 .thumb{object-fit:contain;background:var(--navy)}
+
+/* Fees filters */
+.chips .chip.on{background:var(--navy);border-color:var(--navy);color:var(--gold2)}
+.card > .chips{align-items:center;margin-bottom:14px}
+.filters{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.filters label{display:grid;gap:5px;font-size:.8rem;font-weight:600;color:var(--muted);min-width:150px}
+.filters input{padding:9px 11px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);font:inherit;font-size:.9rem}
+.filters > input{flex:1;min-width:240px}
+.late-t{color:var(--red);font-weight:600}
+a.card.stat{text-decoration:none;color:inherit}
+details.card summary{cursor:pointer;list-style:none}
+details.card summary::-webkit-details-marker{display:none}
+details.card summary::before{content:"+ ";color:var(--gold);font-weight:700}
+details.card[open] summary::before{content:"− "}
